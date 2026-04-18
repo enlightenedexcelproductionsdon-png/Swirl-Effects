@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Swirl Effect Studio</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { background-color: #0f172a; color: #f8fafc; overflow-x: hidden; }
+        .canvas-container { position: relative; width: 100%; aspect-ratio: 16/9; background: #000; border-radius: 8px; overflow: hidden; }
+        canvas { width: 100%; height: 100%; display: block; }
+        .timeline { height: 60px; background: #1e293b; position: relative; cursor: pointer; border-radius: 4px; }
+        .playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: #ef4444; pointer-events: none; z-index: 10; }
+        .keyframe-marker { position: absolute; top: 50%; transform: translate(-50%, -50%); width: 10px; height: 10px; background: #3b82f6; border-radius: 2px; rotate: 45deg; border: 1px solid white; cursor: pointer; }
+        .keyframe-marker:hover { background: #60a5fa; scale: 1.2; }
+        .control-panel { background: #1e293b; padding: 1rem; border-radius: 8px; }
+        input[type="range"] { accent-color: #3b82f6; }
+    </style>
+</head>
+<body class="p-4 md:p-8">
+    <div class="max-w-6xl mx-auto space-y-6">
+        <header class="flex justify-between items-center">
+            <h1 class="text-3xl font-bold tracking-tight">Swirl Studio <span class="text-blue-500">WebGL</span></h1>
+            <div class="flex gap-2">
+                <input type="file" id="videoInput" accept="video/*" class="hidden">
+                <button onclick="document.getElementById('videoInput').click()" class="bg-slate-700 hover:bg-slate-600 px-4 py-2 rounded-lg transition">Import Video</button>
+                <button id="exportBtn" class="bg-blue-600 hover:bg-blue-500 px-4 py-2 rounded-lg transition flex items-center gap-2">
+                    <span>Export MP4</span>
+                </button>
+            </div>
+        </header>
+
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <!-- Main Preview -->
+            <div class="lg:col-span-2 space-y-4">
+                <div class="canvas-container shadow-2xl border border-slate-800">
+                    <canvas id="glCanvas"></canvas>
+                    <div id="loadingOverlay" class="absolute inset-0 bg-black/80 flex items-center justify-center hidden">
+                        <div class="text-center">
+                            <div class="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500 mx-auto mb-4"></div>
+                            <p id="statusText">Processing...</p>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Timeline -->
+                <div class="space-y-2">
+                    <div class="flex justify-between text-sm text-slate-400">
+                        <span id="currentTime">0:00</span>
+                        <div class="flex gap-4">
+                            <button onclick="togglePlay()" id="playBtn" class="text-blue-400 hover:text-blue-300 font-bold uppercase">Play</button>
+                            <button onclick="addKeyframe()" class="text-green-400 hover:text-green-300 font-bold uppercase">+ Add Keyframe</button>
+                            <button onclick="deleteKeyframe()" class="text-red-400 hover:text-red-300 font-bold uppercase">- Delete Keyframe</button>
+                        </div>
+                        <span id="duration">0:00</span>
+                    </div>
+                    <div id="timeline" class="timeline border border-slate-700">
+                        <div id="playhead" class="playhead"></div>
+                        <div id="keyframeContainer"></div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Controls -->
+            <div class="control-panel space-y-6">
+                <h2 class="text-xl font-semibold border-b border-slate-700 pb-2">Swirl Parameters</h2>
+                
+                <div class="space-y-4">
+                    <div>
+                        <div class="flex justify-between mb-1">
+                            <label class="text-sm font-medium">Radius</label>
+                            <span class="text-xs text-blue-400" id="val-radius">0.5</span>
+                        </div>
+                        <input type="range" id="param-radius" min="0" max="1" step="0.01" value="0.5" class="w-full">
+                    </div>
+
+                    <div>
+                        <div class="flex justify-between mb-1">
+                            <label class="text-sm font-medium">Angle (Strength)</label>
+                            <span class="text-xs text-blue-400" id="val-angle">5.0</span>
+                        </div>
+                        <input type="range" id="param-angle" min="-20" max="20" step="0.1" value="5" class="w-full">
+                    </div>
+
+                    <div>
+                        <div class="flex justify-between mb-1">
+                            <label class="text-sm font-medium">Center X</label>
+                            <span class="text-xs text-blue-400" id="val-centerX">0.5</span>
+                        </div>
+                        <input type="range" id="param-centerX" min="0" max="1" step="0.01" value="0.5" class="w-full">
+                    </div>
+
+                    <div>
+                        <div class="flex justify-between mb-1">
+                            <label class="text-sm font-medium">Center Y</label>
+                            <span class="text-xs text-blue-400" id="val-centerY">0.5</span>
+                        </div>
+                        <input type="range" id="param-centerY" min="0" max="1" step="0.01" value="0.5" class="w-full">
+                    </div>
+                </div>
+
+                <div class="bg-slate-800 p-3 rounded text-xs text-slate-400">
+                    <p>💡 Keyframes interpolate between the markers on the timeline. Scrub to a position, set your values, and hit "Add Keyframe".</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        /** WEBGL SHADERS **/
+        const vsSource = `
+            attribute vec4 aVertexPosition;
+            attribute vec2 aTextureCoord;
+            varying highp vec2 vTextureCoord;
+            void main(void) {
+                gl_Position = aVertexPosition;
+                vTextureCoord = aTextureCoord;
+            }
+        `;
+
+        const fsSource = `
+            precision highp float;
+            varying highp vec2 vTextureCoord;
+            uniform sampler2D uSampler;
+            uniform float uRadius;
+            uniform float uAngle;
+            uniform vec2 uCenter;
+
+            void main(void) {
+                vec2 uv = vTextureCoord;
+                vec2 dir = uv - uCenter;
+                float dist = length(dir);
+
+                if (dist < uRadius) {
+                    float percent = (uRadius - dist) / uRadius;
+                    float theta = percent * percent * uAngle;
+                    float s = sin(theta);
+                    float c = cos(theta);
+                    uv = vec2(dot(dir, vec2(c, -s)), dot(dir, vec2(s, c)));
+                    uv += uCenter;
+                }
+
+                gl_FragColor = texture2D(uSampler, uv);
+            }
+        `;
+
+        /** STATE MANAGEMENT **/
+        let gl, program, videoElement, texture;
+        let animationFrameId;
+        let isPlaying = false;
+        let keyframes = []; // Array of { time, radius, angle, centerX, centerY }
+        
+        const canvas = document.getElementById('glCanvas');
+        const playhead = document.getElementById('playhead');
+        const timeline = document.getElementById('timeline');
+        const keyframeContainer = document.getElementById('keyframeContainer');
+        const params = {
+            radius: document.getElementById('param-radius'),
+            angle: document.getElementById('param-angle'),
+            centerX: document.getElementById('param-centerX'),
+            centerY: document.getElementById('param-centerY')
+        };
+
+        /** INITIALIZATION **/
+        function initGL() {
+            gl = canvas.getContext('webgl');
+            if (!gl) return;
+
+            const vs = compileShader(gl, gl.VERTEX_SHADER, vsSource);
+            const fs = compileShader(gl, gl.FRAGMENT_SHADER, fsSource);
+            program = gl.createProgram();
+            gl.attachShader(program, vs);
+            gl.attachShader(program, fs);
+            gl.linkProgram(program);
+            gl.useProgram(program);
+
+            // Buffers
+            const positions = new Float32Array([-1,1, 1,1, -1,-1, 1,-1]);
+            const posBuf = gl.createBuffer();
+            gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+            gl.bufferData(gl.ARRAY_BUFFER, positions, gl.STATIC_DRAW);
+            const aPos = gl.getAttribLocation(program, 'aVertexPosition');
+            gl.enableVertexAttribArray(aPos);
+            gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+            const texCoords = new Float32Array([0,0, 1,0, 0,1, 1,1]);
+            const texBuf = gl.createBuffer();
+            gl.bindBuffer(gl.ARRAY_BUFFER, texBuf);
+            gl.bufferData(gl.ARRAY_BUFFER, texCoords, gl.STATIC_DRAW);
+            const aTex = gl.getAttribLocation(program, 'aTextureCoord');
+            gl.enableVertexAttribArray(aTex);
+            gl.vertexAttribPointer(aTex, 2, gl.FLOAT, false, 0, 0);
+
+            texture = gl.createTexture();
+            gl.bindTexture(gl.TEXTURE_2D, texture);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        }
+
+        function compileShader(gl, type, src) {
+            const s = gl.createShader(type);
+            gl.shaderSource(s, src);
+            gl.compileShader(s);
+            return s;
+        }
+
+        /** VIDEO HANDLING **/
+        document.getElementById('videoInput').onchange = (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            
+            if (videoElement) videoElement.remove();
+            
+            videoElement = document.createElement('video');
+            videoElement.src = URL.createObjectURL(file);
+            videoElement.loop = true;
+            videoElement.muted = false; // User wants unmuted
+            videoElement.playsInline = true;
+            videoElement.crossOrigin = "anonymous";
+            
+            videoElement.onloadedmetadata = () => {
+                canvas.width = videoElement.videoWidth;
+                canvas.height = videoElement.videoHeight;
+                document.getElementById('duration').textContent = formatTime(videoElement.duration);
+                renderFrame();
+            };
+        };
+
+        /** RENDER LOOP **/
+        function renderFrame() {
+            if (!videoElement || !gl) return;
+
+            const time = videoElement.currentTime;
+            updateUIFromTime(time);
+            
+            const currentParams = getInterpolatedParams(time);
+
+            gl.clearColor(0,0,0,1);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+
+            gl.bindTexture(gl.TEXTURE_2D, texture);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, videoElement);
+
+            gl.uniform1f(gl.getUniformLocation(program, 'uRadius'), currentParams.radius);
+            gl.uniform1f(gl.getUniformLocation(program, 'uAngle'), currentParams.angle);
+            gl.uniform2f(gl.getUniformLocation(program, 'uCenter'), currentParams.centerX, 1.0 - currentParams.centerY);
+
+            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+            if (isPlaying) {
+                animationFrameId = requestAnimationFrame(renderFrame);
+            }
+        }
+
+        /** TIMELINE & KEYFRAMES **/
+        function addKeyframe() {
+            if (!videoElement) return;
+            const time = videoElement.currentTime;
+            // Remove existing at same time
+            keyframes = keyframes.filter(k => Math.abs(k.time - time) > 0.1);
+            
+            keyframes.push({
+                time: time,
+                radius: parseFloat(params.radius.value),
+                angle: parseFloat(params.angle.value),
+                centerX: parseFloat(params.centerX.value),
+                centerY: parseFloat(params.centerY.value)
+            });
+            
+            keyframes.sort((a, b) => a.time - b.time);
+            drawKeyframeMarkers();
+        }
+
+        function deleteKeyframe() {
+            if (!videoElement) return;
+            const time = videoElement.currentTime;
+            keyframes = keyframes.filter(k => Math.abs(k.time - time) > 0.25);
+            drawKeyframeMarkers();
+        }
+
+        function drawKeyframeMarkers() {
+            keyframeContainer.innerHTML = '';
+            const duration = videoElement.duration;
+            keyframes.forEach(kf => {
+                const marker = document.createElement('div');
+                marker.className = 'keyframe-marker';
+                marker.style.left = `${(kf.time / duration) * 100}%`;
+                marker.onclick = (e) => {
+                    e.stopPropagation();
+                    videoElement.currentTime = kf.time;
+                    updateUIFromTime(kf.time);
+                };
+                keyframeContainer.appendChild(marker);
+            });
+        }
+
+        function getInterpolatedParams(time) {
+            if (keyframes.length === 0) {
+                return {
+                    radius: parseFloat(params.radius.value),
+                    angle: parseFloat(params.angle.value),
+                    centerX: parseFloat(params.centerX.value),
+                    centerY: parseFloat(params.centerY.value)
+                };
+            }
+
+            // Find neighbors
+            let prev = null, next = null;
+            for (let i = 0; i < keyframes.length; i++) {
+                if (keyframes[i].time <= time) prev = keyframes[i];
+                if (keyframes[i].time > time && !next) next = keyframes[i];
+            }
+
+            if (!next) return prev || keyframes[0];
+            if (!prev) return next;
+
+            const ratio = (time - prev.time) / (next.time - prev.time);
+            const lerp = (v1, v2, r) => v1 + (v2 - v1) * r;
+
+            return {
+                radius: lerp(prev.radius, next.radius, ratio),
+                angle: lerp(prev.angle, next.angle, ratio),
+                centerX: lerp(prev.centerX, next.centerX, ratio),
+                centerY: lerp(prev.centerY, next.centerY, ratio)
+            };
+        }
+
+        function updateUIFromTime(time) {
+            document.getElementById('currentTime').textContent = formatTime(time);
+            const pct = (time / videoElement.duration) * 100;
+            playhead.style.left = `${pct}%`;
+
+            // If not manually adjusting, show interpolated values in sliders
+            if (!isPlaying) {
+                const interp = getInterpolatedParams(time);
+                params.radius.value = interp.radius;
+                params.angle.value = interp.angle;
+                params.centerX.value = interp.centerX;
+                params.centerY.value = interp.centerY;
+                
+                document.getElementById('val-radius').textContent = interp.radius.toFixed(2);
+                document.getElementById('val-angle').textContent = interp.angle.toFixed(1);
+                document.getElementById('val-centerX').textContent = interp.centerX.toFixed(2);
+                document.getElementById('val-centerY').textContent = interp.centerY.toFixed(2);
+            }
+        }
+
+        /** EXPORT LOGIC **/
+        document.getElementById('exportBtn').onclick = async () => {
+            if (!videoElement) return;
+
+            const overlay = document.getElementById('loadingOverlay');
+            const status = document.getElementById('statusText');
+            overlay.classList.remove('hidden');
+            isPlaying = false;
+            
+            const stream = canvas.captureStream(30);
+            
+            // Add Audio from original video
+            try {
+                const audioCtx = new AudioContext();
+                const source = audioCtx.createMediaElementSource(videoElement);
+                const dest = audioCtx.createMediaStreamDestination();
+                source.connect(dest);
+                source.connect(audioCtx.destination);
+                stream.addTrack(dest.stream.getAudioTracks()[0]);
+            } catch(e) {
+                console.warn("Audio capture failed, exporting silent video", e);
+            }
+
+            const recorder = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp9,opus' });
+            const chunks = [];
+
+            recorder.ondataavailable = e => chunks.push(e.data);
+            recorder.onstop = () => {
+                const blob = new Blob(chunks, { type: 'video/mp4' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = 'swirl-edit.mp4';
+                a.click();
+                overlay.classList.add('hidden');
+            };
+
+            // Start processing from beginning
+            videoElement.pause();
+            videoElement.currentTime = 0;
+            videoElement.playbackRate = 1.0;
+            
+            status.textContent = "Exporting (Wait for completion)...";
+            recorder.start();
+            videoElement.play();
+
+            const checkEnd = setInterval(() => {
+                if (videoElement.currentTime >= videoElement.duration - 0.1) {
+                    clearInterval(checkEnd);
+                    recorder.stop();
+                    videoElement.pause();
+                }
+            }, 100);
+        };
+
+        /** UTILS **/
+        function togglePlay() {
+            if (!videoElement) return;
+            if (videoElement.paused) {
+                videoElement.play();
+                isPlaying = true;
+                document.getElementById('playBtn').textContent = "Pause";
+                renderFrame();
+            } else {
+                videoElement.pause();
+                isPlaying = false;
+                document.getElementById('playBtn').textContent = "Play";
+            }
+        }
+
+        function formatTime(s) {
+            const m = Math.floor(s / 60);
+            s = Math.floor(s % 60);
+            return `${m}:${s.toString().padStart(2, '0')}`;
+        }
+
+        timeline.onclick = (e) => {
+            if (!videoElement) return;
+            const rect = timeline.getBoundingClientRect();
+            const pct = (e.clientX - rect.left) / rect.width;
+            videoElement.currentTime = pct * videoElement.duration;
+            updateUIFromTime(videoElement.currentTime);
+            renderFrame();
+        };
+
+        Object.keys(params).forEach(key => {
+            params[key].oninput = () => {
+                document.getElementById(`val-${key}`).textContent = parseFloat(params[key].value).toFixed(2);
+                renderFrame();
+            };
+        });
+
+        window.onload = initGL;
+    </script>
+</body>
+  </html>
